@@ -49,6 +49,36 @@ export function computeCalibrationMetrics(c: CalibrationConfig): CalibrationMetr
     axis_angle_deg: Math.atan2(x.dy, x.dx) * 180 / Math.PI,
     estimated_error_x: x.error,
     estimated_error_y: y.error,
+    rms_residual_px_x: null, rms_residual_px_y: null, r2_x: null, r2_y: null,
+    matched_ticks_x: 0, matched_ticks_y: 0,
+  }
+}
+
+// Extraction may return two-anchor precision only. Keep the fit from analysis
+// until the user changes calibration, at which point manual metrics replace it.
+export function withTickFit(metrics: CalibrationMetrics, previous: CalibrationMetrics | null) {
+  if (!previous) return metrics
+  const result = { ...metrics }
+  for (const k of ['x', 'y'] as const) {
+    if (metrics[`matched_ticks_${k}`] || metrics[`r2_${k}`] != null) continue
+    result[`matched_ticks_${k}`] = previous[`matched_ticks_${k}`] ?? 0
+    result[`r2_${k}`] = previous[`r2_${k}`] ?? null
+    result[`rms_residual_px_${k}`] = previous[`rms_residual_px_${k}`] ?? null
+  }
+  return result
+}
+
+export function projectBounds(p: ExtractedPoint, c: CalibrationConfig, y = axes(c).y) {
+  const project = (py: number | null | undefined) => py == null ? null : y.value(y.project(p.px, py))
+  const low = project(p.py_err_low)
+  const high = project(p.py_err_high)
+  // Sort in data space, carrying the pixel with its value even on inverted axes.
+  const center = y.value(y.project(p.px, p.py))
+  const swap = (low ?? center) > (high ?? center)
+  return {
+    py_err_low: (swap ? p.py_err_high : p.py_err_low) ?? null,
+    py_err_high: (swap ? p.py_err_low : p.py_err_high) ?? null,
+    y_err_low: swap ? high : low, y_err_high: swap ? low : high,
   }
 }
 
@@ -58,6 +88,7 @@ export function recalibrateSeriesLocally(c: CalibrationConfig, series: Extracted
     ...s,
     points: s.points.map(p => ({
       ...p,
+      ...projectBounds(p, c, y),
       x: c.x_is_categorical ? p.x : x.value(x.project(p.px, p.py)),
       y: y.value(y.project(p.px, p.py)),
     })),

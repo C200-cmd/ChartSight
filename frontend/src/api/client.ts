@@ -1,6 +1,6 @@
 import type {
   AnalyzeRequest, AnalyzeResponse, ChartProjectState, DemosResponse, ExportResponse,
-  ExtractRequest, ExtractResponse, HealthResponse, PdfCropRequest, PdfUploadResponse,
+  ExtractRequest, ExtractResponse, HealthResponse, PdfCropRequest, PdfRegionsResponse, PdfUploadResponse,
   RecalibrateRequest, RecalibrateResponse, SampleColorRequest, SampleColorResponse,
   UploadImageResponse,
 } from '../types/api'
@@ -38,6 +38,8 @@ export const api = {
   imageUrl: (imageId: string) => root + '/images/' + id(imageId),
   uploadPdf: (file: File) => upload<PdfUploadResponse>('/pdf/upload', file),
   pageUrl: (pdfId: string, page: number) => root + '/pdf/' + id(pdfId) + '/page/' + page + '?dpi=150',
+  pdfRegions: (pdfId: string, pageNum: number) =>
+    request<PdfRegionsResponse>('/pdf/' + id(pdfId) + '/page/' + pageNum + '/regions'),
   crop: (pdfId: string, data: PdfCropRequest) => post<UploadImageResponse>('/pdf/' + id(pdfId) + '/crop', data),
   analyze: (data: AnalyzeRequest) => post<AnalyzeResponse>('/analyze', data),
   extract: (data: ExtractRequest) => post<ExtractResponse>('/extract', data),

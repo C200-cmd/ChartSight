@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, X } from 'lucide-react'
 import { api } from './api/client'
-import { TopBar } from './components/TopBar'
+import { Stepper, TopBar } from './components/TopBar'
 import { CalibrationPanel } from './components/CalibrationPanel'
 import { VerificationCanvas } from './components/VerificationCanvas'
 import { OutputWorkbench } from './components/OutputWorkbench'
 import { PdfCropModal } from './components/PdfCropModal'
-import { initialModel, translator, updatePoint, type Edit, type Mode, type Model, type Selection } from './model'
-import { dataToPixel, pixelToData } from './utils/calibration'
+import { extractionSettings, initialModel, translatePoint, translator, updatePoint, type Edit, type Mode, type Model, type Selection } from './model'
+import { dataToPixel, pixelToData, withTickFit } from './utils/calibration'
+import { readSession, restoreSession } from './utils/session'
 import type {
   ChartProjectState, DemoInfo, ExportResponse, ExtractedPoint, HealthResponse, Language,
   PdfUploadResponse, PixelPoint, UploadImageResponse,
@@ -17,6 +18,8 @@ const fallback: DemoInfo[] = [
   { id: 'demo_line', chart_type: 'line', name: 'Line', description: '' },
   { id: 'demo_bar', chart_type: 'bar', name: 'Bar', description: '' },
   { id: 'demo_scatter', chart_type: 'scatter', name: 'Scatter', description: '' },
+  { id: 'demo_error_bar', chart_type: 'bar', name: 'Error bars', description: '' },
+  { id: 'demo_log_mono', chart_type: 'line', name: 'Mono / log', description: '' },
 ]
 type History = { past: Model[]; present: Model; future: Model[] }
 const fresh = (present: Model): History => ({ past: [], present, future: [] })
@@ -36,6 +39,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode>('drag')
   const [activeId, activate] = useState('')
   const [selection, selectPoint] = useState<Selection | null>(null)
+  const [sonifyPoint, setSonifyPoint] = useState<Selection | null>(null)
   const [history, setHistory] = useState(() => fresh(initialModel()))
   const { present: model, past, future } = history
   const { image, metadata, calibration, metrics, series, specs } = model
@@ -43,6 +47,7 @@ export default function App() {
   const [exported, save] = useState<{ project: ChartProjectState; result: ExportResponse }>()
   const [dropping, setDropping] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+  const sessionInput = useRef<HTMLInputElement>(null)
   const live = useRef(false)
   const [dragging, setDragging] = useState(false)
   const messages: Record<string, string> = {
@@ -58,7 +63,7 @@ export default function App() {
   }
   useEffect(() => {
     api.health().then(setHealth).catch(() => setHealth(null))
-    api.demos().then(r => { if (r.demos.length) setDemos(r.demos) }).catch(() => setHealth(null))
+    api.demos().then(r => { if (r.demos.length) setDemos(r.demos) }).catch(() => setDemos(fallback))
   }, [])
   useEffect(() => {
     document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en'
@@ -120,10 +125,9 @@ export default function App() {
     setStep('extract')
     const response = await api.extract({
       image_id: current.image!.image_id, chart_type: current.metadata.chart_type,
-      plot_box: current.box, calibration: current.calibration, series_specs: current.specs,
-      category_labels: current.labels, options: { num_samples: current.samples, min_blob_area: 12 },
+      calibration: current.calibration, ...extractionSettings(current),
     })
-    const next = { ...current, series: response.series, metrics: response.metrics }
+    const next = { ...current, series: response.series, metrics: withTickFit(response.metrics, current.metrics) }
     if (reset) setHistory(fresh(next))
     else edit(next)
     select(null)
@@ -160,7 +164,26 @@ export default function App() {
     warn([])
     await analyze(current, true)
   }
+  function openSession(file?: File) {
+    if (!image) return notify(t('请先导入会话对应的图表图片。', 'Load the matching chart image first.'), true)
+    if (!file) return sessionInput.current?.click()
+    void run(async () => {
+      try {
+        const restored = restoreSession(await readSession(file), { ...model, image })
+        edit(restored.model)
+        if (restored.language) setLanguage(restored.language)
+        select(null)
+        activate(restored.model.specs[0]?.id ?? '')
+        setMode('drag')
+        warn([])
+        notify(t('已恢复会话，请核对图像与校准。', 'Session restored. Check the image and calibration.'))
+      } catch {
+        notify(t('无法打开会话，请检查 JSON、校准数据和图像尺寸。', 'Check session JSON, calibration and image dimensions.'), true)
+      }
+    })
+  }
   function uploadFile(file: File) {
+    if (/\.json$/i.test(file.name)) return openSession(file)
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
     if (!isPdf && !/\.(png|jpe?g|webp)$/i.test(file.name) && !/^image\/(png|jpeg|webp)$/.test(file.type)) {
       notify(t('请选择 PNG、JPG、WebP 或 PDF。', 'Choose PNG, JPG, WebP or PDF.'), true)
@@ -171,8 +194,16 @@ export default function App() {
       return
     }
     void run(async () => {
-      if (isPdf) setPdf(await api.uploadPdf(file))
-      else await loadImage(await api.upload(file))
+      if (isPdf) return setPdf(await api.uploadPdf(file))
+      if (typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(file).catch(() => null)
+        if (bitmap) {
+          const pixels = bitmap.width * bitmap.height
+          bitmap.close()
+          if (pixels > 24_000_000) return notify(t('图片不能超过 2400 万像素。', 'Images must be 24 MP or smaller.'), true)
+        }
+      }
+      await loadImage(await api.upload(file))
     })
   }
   function sample(pixel: PixelPoint) {
@@ -196,6 +227,7 @@ export default function App() {
     const index = calibration.x_is_categorical ? Math.max(-1, ...points.map(p => p.x)) + 1 : values.x
     const point: ExtractedPoint = {
       id: crypto.randomUUID(), ...pixel, x: index, y: values.y, confidence: 1,
+      y_err_low: null, y_err_high: null, py_err_low: null, py_err_high: null,
       label: calibration.x_is_categorical ? model.labels[index] ?? String(index) : null, manually_adjusted: true,
     }
     const next = [...points, point]
@@ -213,7 +245,7 @@ export default function App() {
       if (!(px >= -1e-6 && px <= image!.width + 1e-6 && py >= -1e-6 && py <= image!.height + 1e-6)) {
         return notify(t('数值超出图像范围或刻度无效。', 'Value outside image or invalid scale.'), true)
       }
-      patch = { ...patch, px, py }
+      patch = { ...patch, px, py, ...translatePoint(model, p, { px, py }) }
     }
     edit({ series: updatePoint(model, target, patch) })
     if (!patch) select(null)
@@ -261,11 +293,17 @@ export default function App() {
     t, demos, busy, upload: () => input.current?.click(),
     load: (id: string) => void run(async () => loadImage(await api.load(id))),
   }
+  const result = exported?.project === project ? exported.result : null
+  const stage = !image ? 1 : step === 'analyze' || !metrics ? 2 : step === 'extract' ? 3 : result ? 4 : series.length ? 3 : 2
   return <div className={'studio' + (dark ? ' dark' : '')}>
     <a className="skip-link" href="#main-content">{t('跳过导航直达工作区', 'Skip to workspace')}</a>
     <input type="file" hidden ref={input} accept=".png,.jpg,.jpeg,.webp,.pdf"
       onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) uploadFile(file) }}/>
-    <TopBar {...shared} language={language} setLanguage={setLanguage} dark={dark} toggle={() => setDark(!dark)} health={health}/>
+    <input type="file" hidden ref={sessionInput} accept=".json" aria-label={t('会话文件', 'Session file')}
+      onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) openSession(file) }}/>
+    <TopBar {...shared} language={language} setLanguage={setLanguage} dark={dark} toggle={() => setDark(!dark)}
+      health={health} openSession={() => openSession()}/>
+    <Stepper t={t} stage={stage}/>
     <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{status} {warnings.join(' ')}</div>
     {warnings.length > 0 && <div className="warning"><AlertCircle/>{warnings.join(' ')}
       <button className="icon" onClick={() => warn([])} aria-label={t('关闭警告', 'Dismiss warnings')}><X/></button></div>}
@@ -273,11 +311,11 @@ export default function App() {
       <CalibrationPanel t={t} model={model} edit={edit} step={step} active={active} activate={activate}
         analyze={() => run(() => analyze(model))} extract={() => run(() => extract(model))} sample={() => setMode('sample')}/>
       <VerificationCanvas key={image?.image_id} {...shared} model={model} edit={edit} mode={mode} setMode={setMode}
-        active={active} selected={selection} select={select} add={add} sample={sample} status={status} endDrag={endDrag}
+        active={active} selected={selection} select={select} add={add} sample={sample} status={status} endDrag={endDrag} sonifyPoint={sonifyPoint}
         undo={past.length ? () => travel(true) : undefined} redo={future.length ? () => travel(false) : undefined}/>
       <OutputWorkbench key={image?.image_id + '-out'} t={t} language={language} series={series} title={metadata.title}
         selected={selection} select={select} change={change} busy={busy} notify={notify}
-        result={exported && exported.project === project ? exported.result : null}/>
+        result={result} project={project} model={model} onPointChange={setSonifyPoint}/>
     </main>
     {notice.message && !busy && <div className={'toast' + (notice.error ? ' error' : '')}>
       {notice.error ? <AlertCircle/> : <CheckCircle2/>}{notice.message}

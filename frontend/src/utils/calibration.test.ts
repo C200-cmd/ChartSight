@@ -10,6 +10,7 @@ const c: CalibrationConfig = {
 const series: ExtractedSeries[] = [{
   id: 's', name: 'A', color_hex: '#cc0000', points: [{
     id: 'p', px: 420, py: 150, x: 3, y: 0, label: 'Z', confidence: .9, manually_adjusted: true,
+    y_err_low: null, y_err_high: null, py_err_low: null, py_err_high: null,
   }],
 }]
 
@@ -66,9 +67,31 @@ describe('projection calibration', () => {
     expect(computeCalibrationMetrics(c)).toEqual({
       pixels_per_unit_x: 6.2, pixels_per_unit_y: 400, axis_angle_deg: 0,
       estimated_error_x: .5/6.2, estimated_error_y: .00125,
+      rms_residual_px_x: null, rms_residual_px_y: null, r2_x: null, r2_y: null,
+      matched_ticks_x: 0, matched_ticks_y: 0,
     })
     const point = series[0].points[0]
     expect(recalibrateSeriesLocally(c, series)[0].points[0]).toEqual({ ...point, x: 50, y: .75 })
     expect(point.x).toBe(3)
+  })
+  const point = { ...series[0].points[0], py_err_high: 50, py_err_low: 250 }
+  const measured = [{ ...series[0], points: [point] }]
+  it('projects pixel bounds, including inverted Y and an absent cap', () => {
+    expect(recalibrateSeriesLocally(c, measured)[0].points[0]).toMatchObject({ y_err_low: .5, y_err_high: 1 })
+    const inverted = { ...c, y1: { ...c.y1, value: 1 }, y2: { ...c.y2, value: 0 } }
+    expect(recalibrateSeriesLocally(inverted, measured)[0].points[0]).toMatchObject({
+      y_err_low: 0, y_err_high: .5, py_err_low: 50, py_err_high: 250,
+    })
+    const oneSide = [{ ...series[0], points: [{ ...point, py_err_high: null }] }]
+    expect(recalibrateSeriesLocally(c, oneSide)[0].points[0]).toMatchObject({ y_err_low: .5, y_err_high: null })
+    expect(point.y_err_low).toBeNull()
+  })
+  it('uses the point X pixel for tilted axes and log10 for the full whisker', () => {
+    const rotated = { ...c, y2: { px: 170, py: 370, value: 1 } }
+    const p = recalibrateSeriesLocally(rotated, measured)[0].points[0]
+    expect(p.y_err_low).toBeCloseTo((310*60+200*80)/10000)
+    expect(p.y_err_high).toBeCloseTo((310*60+400*80)/10000)
+    const log: CalibrationConfig = { ...c, y_scale: 'log10', y1: { ...c.y1, value: .0001 } }
+    expect(recalibrateSeriesLocally(log, measured)[0].points[0]).toMatchObject({ y: .1, y_err_low: .01, y_err_high: 1 })
   })
 })
