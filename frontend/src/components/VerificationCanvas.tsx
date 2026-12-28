@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import {
-  BoxSelect, Eye, Hand, LoaderCircle, Maximize, Minus, MousePointer2, Pipette, Plus,
-  Redo2, Scan, Undo2, CirclePlus,
+  BoxSelect, Contrast, Eye, Hand, LoaderCircle, Maximize, Minus, MousePointer2, Pipette, Plus,
+  Redo2, Scan, Undo2, CirclePlus, MoveVertical,
 } from 'lucide-react'
 import { anchors, fmt, moveTarget, type DemoProps, type Edit, type Mode, type Model, type Selection, type Target, type Translate } from '../model'
 import type { PixelPoint } from '../types/api'
 import { pixelToData } from '../utils/calibration'
 import { StartCanvas } from './StartCanvas'
+import { SeriesMarker, SeriesSymbol } from './SeriesMarker'
 
 interface Props extends DemoProps {
   model: Model
@@ -22,6 +23,7 @@ interface Props extends DemoProps {
   redo?: () => void
   endDrag: () => void
   status: string
+  sonifyPoint?: Selection | null
 }
 
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max))
@@ -49,7 +51,7 @@ function Loupe({ pixel, source, coords, left }: {
     ctx.beginPath()
     ctx.moveTo(0, 60.5); ctx.lineTo(156, 60.5)
     ctx.moveTo(78.5, 0); ctx.lineTo(78.5, 120)
-    ctx.strokeStyle = '#e11d48'
+    ctx.strokeStyle = '#B91C1C'
     ctx.stroke()
   }, [source, pixel])
   return <div className={'loupe ' + (left ? 'left' : '')} aria-hidden="true">
@@ -69,7 +71,8 @@ function barBaseline({ calibration, metrics, box }: Model) {
   return Math.max(box.y, Math.min(zero, bottom))
 }
 
-function Overlay({ model, scale, selected, box, t, start, nudge, select, enabled }: {
+function Overlay({ model, scale, selected, box, bars, t, start, nudge, select, enabled }: {
+  bars: boolean
   model: Model; scale: number; selected: Selection | null; box: boolean; t: Translate
   start: (e: PointerEvent, target: Target, p: PixelPoint) => void
   nudge: (target: Target, p: PixelPoint) => void
@@ -81,7 +84,7 @@ function Overlay({ model, scale, selected, box, t, start, nudge, select, enabled
   function handle(target: Target, p: PixelPoint, label: string) {
     return {
       role: 'button', tabIndex: enabled ? 0 : -1, 'aria-label': label,
-      className: 'handle', transform: 'translate(' + p.px + ' ' + p.py + ') scale(' + 1 / scale + ')',
+      className: typeof target !== 'string' && target.cap ? 'handle cap' : 'handle', transform: 'translate(' + p.px + ' ' + p.py + ') scale(' + 1 / scale + ')',
       onPointerDown: (e: PointerEvent) => start(e, target, p),
       onFocus: () => select(typeof target === 'string' ? null : target),
       onKeyDown: (e: React.KeyboardEvent) => {
@@ -89,26 +92,42 @@ function Overlay({ model, scale, selected, box, t, start, nudge, select, enabled
         const delta: Record<string, number[]> = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }
         if (!delta[e.key]) return
         e.preventDefault()
+        if (!enabled || (typeof target !== 'string' && target.cap && !delta[e.key][1])) return
         nudge(target, { px: p.px + delta[e.key][0], py: p.py + delta[e.key][1] })
       },
     }
   }
   return <>
-    {box && <rect {...model.box} fill="none" stroke="#0e9488" strokeWidth="1.6" strokeDasharray="6 4" vectorEffect="non-scaling-stroke"/>}
-    {series.map(s => <g key={s.id} fill={s.color_hex} stroke={s.color_hex}>
+    {box && <rect {...model.box} fill="none" stroke="var(--accent)" strokeWidth="1.2" strokeDasharray="6 4" vectorEffect="non-scaling-stroke"/>}
+    {series.map((s,index) => <g key={s.id} className="trace" fill={s.color_hex} stroke={s.color_hex}>
       {metadata.chart_type === 'line' && <polyline points={s.points.map(p => p.px + ',' + p.py).join(' ')}
         strokeOpacity=".64" fill="none" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>}
       {s.points.map(p => {
         const target = { seriesId: s.id, pointId: p.id }
         const marked = selected?.seriesId === s.id && selected.pointId === p.id
-        return <g key={p.id} {...handle(target, p, s.name + ' ' + (p.label ?? p.x) + ', ' + p.y)}>
-          {baseline !== null && <path d={'M0 0V' + (baseline - p.py) * scale + 'M-10 0H10'} strokeWidth="3" strokeOpacity=".8" pointerEvents="none"/>}
-          {metadata.chart_type === 'scatter' && <>
-            <circle r="7" fill="none" strokeWidth="1.6"/><path d="M-11 0H11M0 -11V11" strokeWidth="1.4"/>
-          </>}
-          {marked && <circle r="11" stroke="#4338ca" strokeWidth="3" fill="#818cf84d" className="glow"/>}
-          <circle r={metadata.chart_type === 'scatter' ? 2 : 4.4} stroke="white" strokeWidth="1.6"/>
-          <circle r="9" fill="transparent" stroke="none"/>
+        const label = s.name + ' ' + (p.label ?? p.x) + ', ' + p.y
+        return <g key={p.id}>
+          {bars && (p.py_err_low != null || p.py_err_high != null) &&
+            <line className="whisker" x1={p.px} x2={p.px} y1={p.py_err_low ?? p.py} y2={p.py_err_high ?? p.py}
+              strokeWidth="1.8" vectorEffect="non-scaling-stroke" pointerEvents="none"/>}
+          <g {...handle(target, p, label)}>
+            {baseline !== null && <path d={'M0 0V' + (baseline - p.py) * scale + 'M-10 0H10'} strokeWidth="3" strokeOpacity=".8" pointerEvents="none"/>}
+            {marked && <circle r="11" stroke="var(--accent)" strokeWidth="2.5" fill="none" className="selection-ring"/>}
+            <g stroke="white" strokeWidth="1.35"><SeriesMarker index={index}/></g>
+            <circle r="8" fill="transparent" stroke="none"/>
+          </g>
+          {bars && (['py_err_low', 'py_err_high'] as const).map(cap => {
+            const py = p[cap]
+            if (py == null) return null
+            const name = cap === 'py_err_low' ? t('下误差限', 'Lower bound') : t('上误差限', 'Upper bound')
+            const value = cap === 'py_err_low' ? p.y_err_low : p.y_err_high
+            return <g key={cap} {...handle({ ...target, cap }, { px: p.px, py }, label + ' · ' + name + ' ' + fmt(value))}>
+              <path d="M-9 0H9" strokeWidth="2"/>
+              <path d={Math.abs(py - p.py)*scale < 7 ? 'M-11 0H-5M5 0H11' : 'M-11 0H11'}
+                stroke="transparent" strokeWidth="10"/>
+              <title>{name} · {t('上下拖动或用方向键微调', 'Drag vertically or use arrow keys')}</title>
+            </g>
+          })}
         </g>
       })}
     </g>)}
@@ -117,13 +136,14 @@ function Overlay({ model, scale, selected, box, t, start, nudge, select, enabled
       const text = key.toUpperCase() + '=' + fmt(p.value)
       const width = text.length * 7 + 12
       const isX = key[0] === 'x'
-      const x = isX ? -width / 2 : p.px * scale > width + 18 ? -width - 12 : 12
-      const y = isX ? ((image.height - p.py) * scale < 30 ? -32 : 12) : -10
-      return <g key={key} {...handle(key, p, text)} fill={isX ? '#006f65' : '#493bb6'}>
+      const spaceLeft = p.px * scale + 32
+      const x = isX ? -width / 2 : spaceLeft > width + 12 ? -width - 12 : 12
+      const y = isX ? 12 : -10
+      return <g key={key} {...handle(key, p, text)} fill={isX ? 'var(--accent)' : 'var(--indigo)'}>
         <circle r="7" stroke="white" strokeWidth="1.5"/>
-        <path d="M-11 0H11M0 -11V11" stroke="white" strokeWidth="1.4"/>
-        <rect x={x} y={y} width={width} height="20" rx="6" stroke="white"/>
-        <text x={x+width/2} y={y+14} fill="white" fontSize="11" textAnchor="middle">{text}</text>
+        <path d="M-11 0H11M0 -11V11" stroke="var(--anchor-text)" strokeWidth="1.4"/>
+        <rect x={x} y={y} width={width} height="20" rx="3" stroke="white"/>
+        <text x={x+width/2} y={y+14} fill="var(--anchor-text)" fontSize="11" textAnchor="middle">{text}</text>
         <title>{text + t(' · 方向键微调', ' · Adjust with arrow keys')}</title>
       </g>
     })}
@@ -148,6 +168,8 @@ export function VerificationCanvas(props: Props) {
   const [space, setSpace] = useState(false)
   const [compare, hide] = useState(false)
   const [box, showBox] = useState(true)
+  const [bars, showBars] = useState(true)
+  const [gray, grayscale] = useState(false)
   const [opacity, fade] = useState(100)
   const pan = space || mode === 'pan'
   const scale = image ? view.zoom * Math.min(Math.max(1, size.w - 76) / image.width, Math.max(1, size.h - 80) / image.height) : 1
@@ -156,6 +178,7 @@ export function VerificationCanvas(props: Props) {
   const left = (size.w - width) / 2 + view.x
   const top = (size.h - height) / 2 + view.y
   const spec = model.specs.find(s => s.id === active)
+  const seriesIndex = model.series.findIndex(s => s.id === active)
 
   useLayoutEffect(() => {
     const el = stage.current!
@@ -215,6 +238,7 @@ export function VerificationCanvas(props: Props) {
   }
   function start(e: PointerEvent, target?: Target, p?: PixelPoint) {
     if (!image || busy || gesture.current || e.button !== 0) return
+    if (target && typeof target !== 'string' && !model.metrics) return
     if (target && (pan || mode !== 'drag')) return
     e.stopPropagation()
     if (target) {
@@ -243,7 +267,8 @@ export function VerificationCanvas(props: Props) {
       setView({ ...view, x: g.origin.px + dx, y: g.origin.py + dy })
       return
     }
-    const pixel = bounded({ px: g.origin.px + dx / scale, py: g.origin.py + dy / scale })
+    const vertical = typeof g.target !== 'string' && g.target.cap
+    const pixel = bounded({ px: g.origin.px + (vertical ? 0 : dx / scale), py: g.origin.py + dy / scale })
     // Only project the latest pointer sample per paint. Flush it on release, too.
     const target = g.target
     pending.current = () => {
@@ -258,7 +283,7 @@ export function VerificationCanvas(props: Props) {
     pending.current = undefined
   }
   function finish(e: PointerEvent) {
-    if (gesture.current?.id !== e.pointerId) return
+    if (!gesture.current || gesture.current.id !== e.pointerId) return
     if (frame.current !== undefined) cancelAnimationFrame(frame.current)
     flush()
     gesture.current = undefined
@@ -293,9 +318,13 @@ export function VerificationCanvas(props: Props) {
   const compareText = t('按住对比原图', 'Hold to compare')
   const enabled = mode === 'drag' && !pan && !busy && !compare
   // Reuse SVG elements when only the pointer readout or pan offset changes.
-  const overlay = useMemo(() => <Overlay model={model} t={t} box={box} selected={selected} scale={scale}
+  const overlay = useMemo(() => <Overlay model={model} t={t} box={box} bars={bars} selected={selected} scale={scale}
     enabled={enabled} select={select} start={start} nudge={(target, p) => edit(moveTarget(model, target, bounded(p)))}/>,
-  [model, t, box, selected, scale, enabled, select, edit, mode, pan])
+  [model, t, box, bars, selected, scale, enabled, select, edit, mode, pan])
+  const sounding = props.sonifyPoint && model.series.find(s => s.id === props.sonifyPoint?.seriesId)
+    ?.points.find(p => p.id === props.sonifyPoint?.pointId)
+  const tickPixels = scale * 10 ** Math.ceil(Math.log10(5 / scale))
+  const grayLabel = t('打印灰度预览', 'Print grayscale preview')
   return <section className="panel canvas-panel" aria-labelledby="canvas-title">
     <h2 id="canvas-title"><Scan/>{t('交互验证画布', 'Verification canvas')}
       {image && <small title={image.filename}>{image.width} × {image.height} px</small>}
@@ -314,11 +343,19 @@ export function VerificationCanvas(props: Props) {
       <i/>
       <Tool title={t('显示绘图区边框', 'Show plot box')} pressed={box} action={() => showBox(!box)}><BoxSelect/></Tool>
       <label>{t('叠加', 'Overlay')}<input type="range" value={opacity} min="0" max="100" onChange={e => fade(+e.target.value)}/>{opacity}%</label>
-      <button className="compare" aria-pressed={compare} onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); hide(true) }}
-        onLostPointerCapture={() => hide(false)} onPointerUp={() => hide(false)} onBlur={() => hide(false)}
-        onKeyDown={e => { if ([' ', 'Enter'].includes(e.key)) hide(true) }} onKeyUp={() => hide(false)}>
-        <Eye/>{compareText}
-      </button>
+      <div className="view-tools">
+        <button className="compare" aria-pressed={compare} onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); hide(true) }}
+          onLostPointerCapture={() => hide(false)} onPointerUp={() => hide(false)} onBlur={() => hide(false)}
+          onKeyDown={e => { if ([' ', 'Enter'].includes(e.key)) hide(true) }} onKeyUp={() => hide(false)}>
+          <Eye/>{compareText}
+        </button>
+        <button className="view-option" aria-pressed={bars} onClick={() => showBars(!bars)}>
+          <MoveVertical/>{t('显示误差棒', 'Show error bars')}
+        </button>
+        <button className="view-option" aria-pressed={gray} onClick={() => grayscale(!gray)} title={grayLabel}>
+          <Contrast/>{grayLabel}
+        </button>
+      </div>
     </fieldset>}
     <div ref={stage} role="group" tabIndex={image ? 0 : undefined} onKeyDown={keyboard}
       aria-label={t('方向键移动，Shift 加速，回车加点或取色', 'Arrows to move, Shift for larger steps, Enter to add or sample')}
@@ -327,9 +364,17 @@ export function VerificationCanvas(props: Props) {
       onPointerCancel={finish} onPointerLeave={() => !gesture.current && point(undefined)}>
       {!image ? <StartCanvas {...props}/> : <>
         <div className="sheet" style={{ width, height, left, top }}>
-          <img ref={source} src={image.image_url} alt={model.metadata.title || image.filename} draggable={false}/>
-          <svg viewBox={'0 0 ' + image.width + ' ' + image.height} style={{ opacity: compare ? 0 : opacity / 100, pointerEvents: enabled ? 'auto' : 'none' }}>
+          <span aria-hidden="true" className="ruler horizontal" style={{ backgroundSize: tickPixels + 'px 100%' }}/>
+          <span aria-hidden="true" className="ruler vertical" style={{ backgroundSize: '100% ' + tickPixels + 'px' }}/>
+          <img style={{ filter: gray ? 'grayscale(100%)' : undefined }} ref={source} src={image.image_url} alt={model.metadata.title || image.filename} draggable={false}/>
+          <svg className={gray ? 'monochrome' : undefined} viewBox={'0 0 ' + image.width + ' ' + image.height} style={{ opacity: compare ? 0 : opacity / 100, pointerEvents: enabled ? 'auto' : 'none' }}>
             {overlay}
+            {sounding && <g className="playhead" aria-hidden="true" pointerEvents="none" stroke="var(--solid)" fill="none">
+              <line x1={sounding.px} x2={sounding.px} y1="0" y2={image.height}
+                strokeDasharray="5 4" vectorEffect="non-scaling-stroke" strokeWidth="2"/>
+              <circle cx={sounding.px} cy={sounding.py} r={12/scale} stroke="white" strokeWidth={6/scale}/>
+              <circle cx={sounding.px} cy={sounding.py} r={12/scale} strokeWidth={3/scale}/>
+            </g>}
           </svg>
         </div>
         {cursor && (mode === 'add' || mode === 'sample') && !compare &&
@@ -341,7 +386,10 @@ export function VerificationCanvas(props: Props) {
     </div>
     <footer className="readout">
       <span>px {cursor ? '(' + cursor.px.toFixed(1) + ', ' + cursor.py.toFixed(1) + ')' : '(—, —)'}</span>
-      <span>xy {coords}</span><span><i style={{ background: spec?.color_hex }}/>{spec?.name || t('未选系列', 'No series')}</span>
+      <span>xy {coords}</span><span>
+        {spec && seriesIndex >= 0 && <SeriesSymbol index={seriesIndex} color={spec.color_hex}/>}
+        {spec?.name || t('未选系列', 'No series')}
+      </span>
       <span>±0.5 px</span>
     </footer>
   </section>

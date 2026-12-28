@@ -4,6 +4,8 @@ export type Language = 'zh' | 'en'
 export interface PixelPoint { px: number; py: number }
 export interface CalibrationAnchor extends PixelPoint { value: number }
 export interface PlotBox { x: number; y: number; width: number; height: number }
+/** Fractional coordinates in the PDF page, independent of render DPI. */
+export type Crop = PlotBox
 export interface CalibrationConfig {
   x_scale: Scale
   y_scale: Scale
@@ -19,6 +21,12 @@ export interface CalibrationMetrics {
   axis_angle_deg: number
   estimated_error_x: number | null
   estimated_error_y: number | null
+  rms_residual_px_x?: number | null
+  rms_residual_px_y?: number | null
+  r2_x?: number | null
+  r2_y?: number | null
+  matched_ticks_x?: number
+  matched_ticks_y?: number
 }
 export interface SeriesSpec {
   id: string
@@ -33,6 +41,10 @@ export interface ExtractedPoint extends PixelPoint {
   label: string | null
   confidence: number
   manually_adjusted: boolean
+  y_err_low?: number | null
+  y_err_high?: number | null
+  py_err_low?: number | null
+  py_err_high?: number | null
 }
 export interface ExtractedSeries extends Omit<SeriesSpec, 'tolerance'> {
   points: ExtractedPoint[]
@@ -77,7 +89,9 @@ export interface UploadImageResponse {
   ground_truth_hint?: unknown
 }
 export interface PdfUploadResponse { pdf_id: string; filename: string; page_count: number }
-export interface PdfCropRequest { page_num: number; dpi: number; crop: PlotBox | null }
+export interface PdfCropRequest { page_num: number; dpi: number; crop: Crop | null }
+export interface PdfRegion { id: string; label: string; crop: Crop; confidence: number }
+export interface PdfRegionsResponse { pdf_id: string; page_num: number; regions: PdfRegion[] }
 export interface AnalyzeRequest { image_id: string; chart_type_hint: ChartType | null }
 export interface AnalyzeResponse {
   image_id: string
@@ -98,7 +112,7 @@ export interface ExtractRequest {
   calibration: CalibrationConfig
   series_specs: SeriesSpec[]
   category_labels: string[]
-  options: { num_samples: number; min_blob_area: number }
+  options: { num_samples: number; min_blob_area: number; extract_error_bars: boolean; bridge_dashed_gaps: boolean }
 }
 export interface RecalibrateRequest { calibration: CalibrationConfig; series: ExtractedSeries[] }
 export interface RecalibrateResponse { metrics: CalibrationMetrics; series: ExtractedSeries[] }
@@ -113,6 +127,14 @@ export interface SeriesStatistics {
   max_y: number | null
   mean_y: number | null
   median_y: number | null
+  std_y: number | null
+  slope: number | null
+  pearson_r: number | null
+  peak_x: number | null
+  peak_y: number | null
+  trough_x: number | null
+  trough_y: number | null
+  has_error_bars: boolean
   trend: 'increasing' | 'decreasing' | 'stable' | 'fluctuating'
 }
 export interface AccessibilityOutput {
@@ -127,5 +149,7 @@ export interface ExportResponse {
   csv_wide: string
   matplotlib_code: string
   r_code: string
+  latex_pgfplots_code: string
+  provenance_json: string
   accessibility: AccessibilityOutput
 }
