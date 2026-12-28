@@ -1,8 +1,9 @@
 import math
 
+import numpy as np
 import pytest
 
-from app.analyzer import parse_tick
+from app.analyzer import _fit, parse_tick
 from app.calibration import (compute_calibration_metrics, data_to_pixel, pixel_to_data,
                              recalibrate_series)
 from app.schemas import CalibrationConfig, ExtractedSeries
@@ -86,3 +87,41 @@ def test_invalid_axes(c):
 def test_tick_formats():
     assert [parse_tick(t) for t in ("−2", "0.1", "30%", "1e-3", "10^2", "ViT")] == [
         -2, 0.1, 30, 0.001, 100, None]
+
+
+def test_refined_inlier_fit_and_manual_diagnostics():
+    ticks = [(0, 0), (101, 1), (199, 2), (250, 999), (301, 3), (402, 4)]
+    diagnostics = {}
+    warnings = []
+    x1, u1, x2, u2, scale = _fit(ticks, 0, 402, warnings, "X", diagnostics)
+    assert scale == "linear" and (u1, u2) == (0, 4) and warnings
+    pixels = np.array([0, 101, 199, 301, 402])
+    fit = np.polyval(np.polyfit(np.arange(5), pixels, 1), np.arange(5))
+    assert (x1, x2) == pytest.approx((fit[0], fit[-1]))
+    assert diagnostics["matched_ticks_x"] == 5
+    assert diagnostics["rms_residual_px_x"] == pytest.approx(np.sqrt(np.mean((fit-pixels)**2)))
+    assert diagnostics["r2_x"] == pytest.approx(1 - np.mean((fit-pixels)**2)/pixels.var())
+    _fit([(300, 1), (12, 2)], 300, 12, warnings, "Y", diagnostics)
+    assert diagnostics["matched_ticks_y"] == 2 and diagnostics["r2_y"] == 1
+    assert diagnostics["rms_residual_px_y"] == 0
+    manual = compute_calibration_metrics(config())
+    assert manual.rms_residual_px_x is manual.r2_y is None
+    assert manual.matched_ticks_x == manual.matched_ticks_y == 0
+
+
+@pytest.mark.parametrize("reversed_axis", [False, True])
+def test_recalibrate_tilted_log_bounds(reversed_axis):
+    c = config(y_scale="log10", y1=dict(px=110, py=450, value=100 if reversed_axis else 1),
+               y2=dict(px=130, py=50, value=1 if reversed_axis else 100))
+    series = ExtractedSeries(id="s", name="S", color_hex="#112233", points=[
+        dict(id="p", x=0, y=0, px=225, py=220, py_err_low=251, py_err_high=184,
+             y_err_low=0, y_err_high=0),
+        dict(id="q", x=0, y=0, px=225, py=220, py_err_high=184)])
+    p, q = recalibrate_series(c, [series])[0].points
+    expected = sorted(pixel_to_data(225, py, c)[1] for py in (251, 184))
+    assert (p.y_err_low, p.y_err_high) == pytest.approx(expected)
+    assert p.y_err_low < p.y < p.y_err_high
+    assert (p.py_err_low, p.py_err_high) == (251, 184)
+    assert (q.y_err_high if reversed_axis else q.y_err_low) is None
+    assert (q.y_err_low if reversed_axis else q.y_err_high) == pixel_to_data(225, 184, c)[1]
+    assert series.points[0].y_err_low == 0

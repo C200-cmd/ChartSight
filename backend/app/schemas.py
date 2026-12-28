@@ -1,4 +1,4 @@
-"""Wire models for the frozen ChartSight v1 API."""
+"""Wire models for the frozen ChartSight v2 contract."""
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, model_validator
@@ -69,6 +69,12 @@ class CalibrationMetrics(Model):
     axis_angle_deg: Number
     estimated_error_x: Number | None
     estimated_error_y: Number
+    rms_residual_px_x: Number | None = None
+    rms_residual_px_y: Number | None = None
+    r2_x: Number | None = None
+    r2_y: Number | None = None
+    matched_ticks_x: Integer = 0
+    matched_ticks_y: Integer = 0
 
 
 class SeriesSpec(Model):
@@ -85,6 +91,10 @@ class ExtractedPoint(PixelPoint):
     label: str | None = None
     confidence: Probability = 1.0
     manually_adjusted: StrictBool = False
+    y_err_low: Number | None = None
+    y_err_high: Number | None = None
+    py_err_low: Number | None = None
+    py_err_high: Number | None = None
 
 
 class ExtractedSeries(Model):
@@ -117,7 +127,7 @@ class ChartProjectState(RecalibrateRequest):
 
 class HealthResponse(Model):
     status: Literal["ok"] = "ok"
-    version: Literal["1.0.0"] = "1.0.0"
+    version: Literal["2.0.0"] = "2.0.0"
     ocr_available: StrictBool
     pdf_available: StrictBool
 
@@ -166,6 +176,19 @@ class Crop(Model):
         return self
 
 
+class PdfRegion(Model):
+    id: str
+    label: str
+    crop: Crop
+    confidence: Probability
+
+
+class PdfRegionsResponse(Model):
+    pdf_id: str
+    page_num: PositiveInt
+    regions: list[PdfRegion]
+
+
 class PDFCropRequest(Model):
     page_num: PositiveInt
     dpi: PositiveInt = 220
@@ -193,6 +216,8 @@ class AnalyzeResponse(Model):
 class ExtractionOptions(Model):
     num_samples: Integer = Field(default=25, ge=2, le=10000)
     min_blob_area: PositiveInt = 12
+    extract_error_bars: StrictBool = True
+    bridge_dashed_gaps: StrictBool = True
 
 
 class ExtractRequest(Model):
@@ -233,6 +258,14 @@ class SeriesStatistics(Model):
     max_y: Number | None
     mean_y: Number | None
     median_y: Number | None
+    std_y: Number | None = None
+    slope: Number | None = None
+    pearson_r: Number | None = None
+    peak_x: Number | None = None
+    peak_y: Number | None = None
+    trough_x: Number | None = None
+    trough_y: Number | None = None
+    has_error_bars: StrictBool = False
     trend: Literal["increasing", "decreasing", "stable", "fluctuating"]
 
 
@@ -249,4 +282,6 @@ class ExportResponse(Model):
     csv_wide: str
     matplotlib_code: str
     r_code: str
+    latex_pgfplots_code: str
+    provenance_json: str
     accessibility: Accessibility
