@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from math import atan2, degrees, expm1, isfinite, log, log10, sqrt
 
 from .schemas import (CalibrationAnchor, CalibrationConfig, CalibrationMetrics,
-                      ExtractedSeries, Scale)
+                      ExtractedPoint, ExtractedSeries, Scale)
 
 
 def _scaled(value: float, scale: Scale) -> float:
@@ -95,7 +95,8 @@ def data_to_pixel(x: float, y: float, calibration: CalibrationConfig) -> tuple[f
     return (u * b.dy - v * a.dy) / det, (a.dx * v - b.dx * u) / det
 
 
-def compute_calibration_metrics(calibration: CalibrationConfig) -> CalibrationMetrics:
+def compute_calibration_metrics(calibration: CalibrationConfig,
+                                **diagnostics: float | int) -> CalibrationMetrics:
     a, b = _axes(calibration)
     return CalibrationMetrics(
         pixels_per_unit_x=None if a.categorical else a.density,
@@ -103,7 +104,23 @@ def compute_calibration_metrics(calibration: CalibrationConfig) -> CalibrationMe
         axis_angle_deg=degrees(atan2(a.dy, a.dx)),
         estimated_error_x=None if a.categorical else a.error,
         estimated_error_y=b.error,
+        **diagnostics,
     )
+
+
+def project_bounds(point: ExtractedPoint, calibration: CalibrationConfig) -> None:
+    """Project measured cap pixels. Keep their pixel coordinates for future edits."""
+    if point.py_err_low is None and point.py_err_high is None:
+        return
+    axis = _Axis(calibration.y1, calibration.y2, calibration.y_scale)
+    bounds = [axis.project(point.px, py) for py in (point.py_err_low, point.py_err_high)
+              if py is not None]
+    if len(bounds) == 2:
+        point.y_err_low, point.y_err_high = sorted(bounds)
+    elif bounds[0] < point.y:
+        point.y_err_low, point.y_err_high = bounds[0], None
+    else:
+        point.y_err_low, point.y_err_high = None, bounds[0]
 
 
 def recalibrate_series(calibration: CalibrationConfig,
@@ -115,5 +132,7 @@ def recalibrate_series(calibration: CalibrationConfig,
             "x": p.x if calibration.x_is_categorical else a.project(p.px, p.py),
             "y": b.project(p.px, p.py),
         }) for p in item.points]
+        for point in points:
+            project_bounds(point, calibration)
         result.append(item.model_copy(update={"points": points}))
     return result

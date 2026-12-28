@@ -1,4 +1,4 @@
-"""ChartSight v1 HTTP interface."""
+"""ChartSight v2 contract on the backward-compatible /api/v1 routes."""
 from threading import Lock
 from typing import Annotated
 
@@ -10,11 +10,11 @@ from . import analyzer, demos, exporters, extractors, storage
 from .calibration import compute_calibration_metrics, recalibrate_series
 from .schemas import (AnalyzeRequest, AnalyzeResponse, ChartProjectState, DemosResponse,
                       ExportResponse, ExtractRequest, ExtractResponse, HealthResponse,
-                      PDFCropRequest, RecalibrateRequest, RecalibrateResponse,
+                      PDFCropRequest, PdfRegionsResponse, RecalibrateRequest, RecalibrateResponse,
                       SampleColorRequest, SampleColorResponse, UploadImageResponse,
                       UploadPDFResponse)
 
-app = FastAPI(title="ChartSight", version="1.0.0")
+app = FastAPI(title="ChartSight", version="2.0.0")
 app.add_middleware(
     CORSMiddleware, allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
     allow_methods=["GET", "POST"], allow_headers=["*"],
@@ -72,6 +72,12 @@ def pdf_page(pdf_id: str, page_num: int, dpi: Annotated[int, Query(gt=0)] = 150)
     return Response(content=png, media_type="image/png")
 
 
+@api.get("/pdf/{pdf_id}/page/{page_num}/regions")
+def pdf_regions(pdf_id: str, page_num: int) -> PdfRegionsResponse:
+    with _pdf_lock:
+        return storage.detect_pdf_regions(pdf_id, page_num)
+
+
 @api.post("/pdf/{pdf_id}/crop")
 def pdf_crop(pdf_id: str, req: PDFCropRequest) -> UploadImageResponse:
     with _pdf_lock:
@@ -101,9 +107,12 @@ def recalibrate(req: RecalibrateRequest) -> RecalibrateResponse:
 
 @api.post("/export")
 def export(state: ChartProjectState) -> ExportResponse:
-    return ExportResponse(csv=exporters.export_csv(state), csv_wide=exporters.export_csv_wide(state),
+    csv = exporters.export_csv(state)
+    return ExportResponse(csv=csv, csv_wide=exporters.export_csv_wide(state),
                           matplotlib_code=exporters.export_matplotlib(state),
                           r_code=exporters.export_r_ggplot2(state),
+                          latex_pgfplots_code=exporters.export_latex_pgfplots(state),
+                          provenance_json=exporters.export_provenance_json(state, csv),
                           accessibility=exporters.export_accessibility(state))
 
 
